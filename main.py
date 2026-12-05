@@ -1,126 +1,121 @@
-#!/usr/bin/env python3
-"""Fridge Raid Breakfast entry for the make.fun bounty (variant 2).
+"""Fridge-raid breakfast wrap: check a one-pan egg wrap recipe, then write it out.
 
-The program writes one complete recipe to ``entry.txt`` inside the
-output directory: a 10-minute, high-protein breakfast a student can
-cook in one pan from a basic fridge. The dish is a bread-free egg
-wrap: a thin egg sheet fried over garlicky frozen veg, scattered
-with cheddar, then rolled around spiced Greek yogurt and eaten by
-hand, so the melty cheese and cool yogurt meet in every bite. It
-differs from the first variant on purpose: no oats, no bread, no
-skillet pile, a wrap you roll instead of a plate you load.
-
-Every ingredient carries an amount, the steps run in the order
-they happen, and the protein figure is an honest rough estimate
-from the ingredients (2 eggs about 12 g, 100 g Greek yogurt about
-10 g, 30 g cheddar about 7 g).
-
-Everything here is standard library only, deterministic, and
-offline: the same run always produces the same recipe text.
+The recipe card itself lives in this module as a list of lines. Before
+anything reaches disk, a small checker walks the card and insists it looks
+like a finished recipe: short enough for the brief, real UTF-8, an
+ingredients line that actually carries amounts, four numbered steps in
+order, and a protein figure at the end. A card that fails any of those
+checks never gets written.
 """
 
 import os
+import re
 import sys
 from pathlib import Path
 
 
-ENTRY_TEXT = (
-    "Morning Wrap-Up: The Fridge-Raid Egg Wrap\n"
-    "10 minutes, 1 pan, about $1.60, serves 1.\n"
-    "\n"
+RECIPE_LINES = [
+    "Morning Wrap-Up: The Fridge-Raid Egg Wrap",
+    "10 minutes, 1 pan, about $1.60, serves 1.",
+    "",
     "Ingredients: 2 eggs, 100 g Greek yogurt, 30 g grated cheddar, "
-    "80 g frozen mixed veg, 1 tsp oil, salt, pepper, pinch of "
-    "chilli flakes.\n"
-    "\n"
+    "80 g frozen mixed veg, 1 tsp oil, salt, pepper, pinch of chilli flakes.",
+    "",
     "1. Whisk the eggs with a pinch of salt and pepper until smooth; "
-    "stir the yogurt with the chilli flakes.\n"
+    "stir the yogurt with the chilli flakes.",
     "2. Heat the oil in a pan on medium; fry the frozen veg 2 minutes "
-    "until hot and the water has cooked off.\n"
+    "until hot and the water has cooked off.",
     "3. Pour the eggs over the veg, swirl to a thin layer, scatter the "
-    "cheddar, and cook 2 minutes until just set.\n"
-    "4. Slide the egg sheet onto a plate, spread the spiced yogurt "
-    "down the middle, roll it up tight, and eat warm while the "
-    "cheese is still melty.\n"
-    "\n"
-    "Protein: about 29 g per serving."
-)
+    "cheddar, and cook 2 minutes until just set.",
+    "4. Slide the egg sheet onto a plate, spread the spiced yogurt down "
+    "the middle, roll it up tight, and eat warm while the cheese is "
+    "still melty.",
+    "",
+    "Protein: about 29 g per serving.",
+]
 
-GATE_MIN_CHARS = 1
-GATE_MAX_CHARS = 1000
+ENTRY_TEXT = "\n".join(RECIPE_LINES)
 
-
-class EntryGateError(ValueError):
-    """Raised when the recipe text breaks the competition's entry gate."""
+STEP_PATTERN = re.compile(r"^(\d+)\.\s+(.+)$")
+PROTEIN_PATTERN = re.compile(r"Protein:\s*about\s+(\d+)\s*g", re.IGNORECASE)
 
 
-def resolve_output_dir():
-    """Return the directory entry.txt belongs in.
+class RecipeCard:
+    """One recipe card together with the checks it must clear to be published."""
 
-    The harness may point us elsewhere through MAKEFUN_OUTPUT_DIR;
-    otherwise the entry lands in /output.
-    """
-    chosen = os.environ.get("MAKEFUN_OUTPUT_DIR", "").strip()
-    if not chosen:
-        chosen = "/output"
-    return Path(chosen)
+    def __init__(self, text):
+        self.text = text
+        self.lines = text.split("\n")
 
+    def _fail(self, why):
+        raise ValueError("recipe check failed: " + why)
 
-def check_gate(text):
-    """Validate the recipe text against the competition gate.
+    def check_size(self):
+        if not self.text.strip():
+            self._fail("the card is blank")
+        if not 1 <= len(self.text) <= 1000:
+            self._fail("the card must be between 1 and 1000 characters")
 
-    The gate allows UTF-8 text of 1 to 1000 characters, not only
-    white space. The recipe must also carry what the brief asks
-    for: a name, amounts for every ingredient, numbered steps in
-    order, and a protein figure per serving.
-    """
-    if not isinstance(text, str):
-        raise EntryGateError("entry must be text, not %s" % type(text).__name__)
-    if not GATE_MIN_CHARS <= len(text) <= GATE_MAX_CHARS:
-        raise EntryGateError(
-            "entry is %d characters, gate allows %d to %d"
-            % (len(text), GATE_MIN_CHARS, GATE_MAX_CHARS)
-        )
-    if not text.strip():
-        raise EntryGateError("entry must not be only white space")
-    if "Ingredients:" not in text:
-        raise EntryGateError("entry must list ingredients with amounts")
-    if "Protein:" not in text:
-        raise EntryGateError("entry must give a protein figure per serving")
-    for step in ("1.", "2.", "3.", "4."):
-        if step not in text:
-            raise EntryGateError("entry is missing numbered step %s" % step)
-    return text
+    def check_encoding(self):
+        try:
+            self.text.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            self._fail("the card is not valid UTF-8 (%s)" % exc)
 
+    def check_ingredients(self):
+        for line in self.lines:
+            if line.startswith("Ingredients:"):
+                if any(ch.isdigit() for ch in line):
+                    return
+                self._fail("the ingredients line carries no amounts")
+        self._fail("no ingredients line found")
 
-def build_entry():
-    """Return the recipe text after it passes its own gate check."""
-    return check_gate(ENTRY_TEXT)
+    def check_steps(self):
+        found = []
+        for line in self.lines:
+            match = STEP_PATTERN.match(line)
+            if match:
+                found.append(int(match.group(1)))
+        if found != [1, 2, 3, 4]:
+            self._fail("the numbered steps must run 1, 2, 3, 4 in order")
 
+    def check_protein(self):
+        if not PROTEIN_PATTERN.search(self.text):
+            self._fail("no protein figure found")
 
-def write_entry(output_dir, text):
-    """Write the validated recipe to entry.txt under output_dir."""
-    target_dir = Path(output_dir)
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target_file = target_dir / "entry.txt"
-    target_file.write_text(text + "\n", encoding="utf-8")
-    return target_file
-
-
-def summarise(text):
-    """Return a short human-readable summary of the finished entry."""
-    return "%d characters, %d lines" % (len(text), text.count("\n") + 1)
+    def validate(self):
+        for check in (
+            self.check_size,
+            self.check_encoding,
+            self.check_ingredients,
+            self.check_steps,
+            self.check_protein,
+        ):
+            check()
+        return True
 
 
-def main(argv=None):
-    """Build the entry, check it, write it, and report what happened."""
-    del argv  # no command line arguments are used
+def output_folder():
+    """Resolve where entry.txt goes, creating the folder if needed."""
+    raw = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    folder = Path(raw)
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def main():
+    card = RecipeCard(ENTRY_TEXT)
     try:
-        text = build_entry()
-        target = write_entry(resolve_output_dir(), text)
-    except EntryGateError as problem:
-        print("gate check failed: %s" % problem, file=sys.stderr)
+        card.validate()
+    except ValueError as exc:
+        print("error: %s" % exc, file=sys.stderr)
         return 1
-    print("wrote %s (%s)" % (target, summarise(text)))
+    target = output_folder() / "entry.txt"
+    target.write_text(ENTRY_TEXT, encoding="utf-8")
+    print(
+        "wrote %s (%d characters, %d lines)"
+        % (target, len(ENTRY_TEXT), len(RECIPE_LINES))
+    )
     return 0
 
 
